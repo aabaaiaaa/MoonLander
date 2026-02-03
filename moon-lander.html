@@ -1,0 +1,1795 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Moon Lander</title>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+
+        body {
+            background: #000;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            min-height: 100vh;
+            font-family: 'Courier New', monospace;
+            color: #0f0;
+        }
+
+        #gameContainer {
+            text-align: center;
+        }
+
+        #gameCanvas {
+            border: 2px solid #0f0;
+            background: #000;
+            display: block;
+            margin: 0 auto;
+        }
+
+        #info {
+            margin-top: 20px;
+            font-size: 18px;
+            line-height: 1.6;
+        }
+
+        .stat {
+            display: inline-block;
+            margin: 0 20px;
+        }
+
+        #message {
+            font-size: 24px;
+            font-weight: bold;
+            margin-top: 20px;
+            min-height: 30px;
+        }
+
+        .win {
+            color: #0f0;
+        }
+
+        .crash {
+            color: #f00;
+        }
+
+        #controls {
+            margin-top: 20px;
+            font-size: 14px;
+            color: #888;
+        }
+
+        #stageSelect {
+            position: absolute;
+            top: 50%;
+            left: 50%;
+            transform: translate(-50%, -50%);
+            background: rgba(0, 20, 0, 0.95);
+            border: 3px solid #0f0;
+            padding: 30px;
+            z-index: 1000;
+            display: none;
+        }
+
+        #stageSelect.active {
+            display: block;
+        }
+
+        #stageSelect h2 {
+            color: #0f0;
+            margin-bottom: 20px;
+            text-align: center;
+        }
+
+        .stage-button {
+            display: block;
+            width: 300px;
+            padding: 15px;
+            margin: 10px 0;
+            background: #000;
+            color: #0f0;
+            border: 2px solid #0f0;
+            font-family: 'Courier New', monospace;
+            font-size: 16px;
+            cursor: pointer;
+            transition: all 0.2s;
+        }
+
+        .stage-button:hover {
+            background: #0f0;
+            color: #000;
+        }
+    </style>
+</head>
+<body>
+    <div id="stageSelect" class="active">
+        <h2>SELECT MISSION STAGE</h2>
+        <button class="stage-button" onclick="startStage('landing')">Landing Phase</button>
+        <button class="stage-button" onclick="startStage('landed')">Surface Operations (Landed)</button>
+        <button class="stage-button" onclick="startStage('return')">Return to Orbit</button>
+        <button class="stage-button" onclick="startStage('docking')">Docking with Command Module</button>
+    </div>
+
+    <div id="gameContainer">
+        <canvas id="gameCanvas" width="800" height="600"></canvas>
+        <div id="message"></div>
+        <div id="controls">
+            Controls: UP ARROW = Increase Thrust | DOWN ARROW = Decrease Thrust | LEFT/RIGHT = Adjust Angle | SHIFT = Fine Control (10x slower) | LEFT CTRL = Toggle RCS Thrusters | SPACE = Restart
+        </div>
+    </div>
+
+    <script>
+        const canvas = document.getElementById('gameCanvas');
+        const ctx = canvas.getContext('2d');
+
+        // Game constants
+        const MOON_GRAVITY = 1.62; // m/s²
+        const MOON_RADIUS = 1737400; // meters
+        const STARTING_ALTITUDE = 10000; // meters
+        const STARTING_ORBITAL_SPEED = 1663; // m/s
+        const SAFE_LANDING_SPEED = 5; // m/s
+        const MAX_THRUST = 45; // m/s² (adjustable for gameplay)
+        const THRUST_INCREMENT = 2; // % per key press (reduced from 5 for slower control)
+
+        // Game state
+        let game = {
+            x: 0, // horizontal position (meters from starting point)
+            y: STARTING_ALTITUDE, // altitude (meters)
+            vx: STARTING_ORBITAL_SPEED, // horizontal velocity (m/s)
+            vy: 0, // vertical velocity (m/s)
+            angle: 0, // lander angle in radians (0 = upright, positive = tilted right)
+            thrustPercent: 0, // thrust as percentage (0-100)
+            landed: false,
+            crashed: false,
+            debris: [], // debris pieces when crashed
+            craterX: 0, // crater position when crashed
+            craterY: 0,
+            flagPlanted: false, // flag planted on successful landing
+            showingIntro: true, // show intro message at start
+            missionPhase: 'landing', // 'landing', 'landed', 'return', 'stabilizing', 'docking', 'complete'
+            commandModule: {
+                visible: false,
+                x: 0, // position relative to lander
+                y: 10000, // altitude
+                vx: 1666, // orbital velocity
+                angle: 0, // command module angle
+                docked: false
+            },
+            orbitStabilization: {
+                countdown: 10, // seconds to maintain stable orbit
+                isStable: false,
+                timeStable: 0
+            },
+            rcsEnabled: false, // RCS thruster system toggle
+            rcsThrust: 2.0, // m/s² thrust for RCS (increased for better control)
+            rcsPlumes: [], // Active RCS plume effects
+            dt: 0.016 // time step (roughly 60 FPS)
+        };
+
+        // Keyboard state
+        const keys = {};
+
+        // Helper function to calculate smallest angle difference (accounts for wrapping)
+        function angleDifference(angle1, angle2) {
+            let diff = angle1 - angle2;
+            // Normalize to -π to π range
+            while (diff > Math.PI) diff -= 2 * Math.PI;
+            while (diff < -Math.PI) diff += 2 * Math.PI;
+            return diff;
+        }
+
+        // Stage selection function
+        function startStage(stage) {
+            document.getElementById('stageSelect').classList.remove('active');
+            game.showingIntro = false;
+
+            switch(stage) {
+                case 'landing':
+                    resetGame();
+                    game.missionPhase = 'landing';
+                    break;
+                case 'landed':
+                    resetGame();
+                    game.y = 0;
+                    game.vy = 0;
+                    game.vx = 0;
+                    game.landed = true;
+                    game.flagPlanted = true;
+                    game.missionPhase = 'landed';
+                    document.getElementById('message').textContent = 'On lunar surface. Press thrust to return to orbit.';
+                    document.getElementById('message').className = 'win';
+                    break;
+                case 'return':
+                    resetGame();
+                    game.y = 100; // Start 100m above surface
+                    game.vy = 10; // Moving upward
+                    game.vx = 50; // Some horizontal velocity
+                    game.missionPhase = 'return';
+                    break;
+                case 'docking':
+                    resetGame();
+                    game.y = 10200; // In stable orbit
+                    game.vy = 0;
+                    game.vx = 1666; // Orbital velocity
+                    game.missionPhase = 'docking';
+                    game.commandModule.visible = true;
+                    game.commandModule.x = game.x + 100; // 100m ahead
+                    game.commandModule.y = 10200; // Same altitude
+                    game.commandModule.vx = 1666; // Same orbital velocity
+                    game.commandModule.angle = 0; // Upright orientation
+                    document.getElementById('message').textContent = 'Command Module detected! Use RCS thrusters for precision docking.';
+                    document.getElementById('message').className = 'win';
+                    break;
+            }
+        }
+
+        // Event listeners
+        document.addEventListener('keydown', (e) => {
+            // Dismiss intro on any key
+            if (game.showingIntro) {
+                game.showingIntro = false;
+                return;
+            }
+
+            keys[e.key] = true;
+
+            // Toggle RCS with Left Control
+            if (e.key === 'Control' && e.location === 1) { // location 1 = left control
+                game.rcsEnabled = !game.rcsEnabled;
+            }
+
+            if (e.key === ' ' && (game.landed || game.crashed || game.commandModule.docked)) {
+                document.getElementById('stageSelect').classList.add('active');
+            }
+        });
+
+        document.addEventListener('keyup', (e) => {
+            keys[e.key] = false;
+        });
+
+        // Initialize game
+        function resetGame() {
+            game.x = 0;
+            game.y = STARTING_ALTITUDE;
+            game.vx = STARTING_ORBITAL_SPEED;
+            game.vy = 0;
+            game.angle = 0;
+            game.thrustPercent = 0;
+            game.landed = false;
+            game.crashed = false;
+            game.debris = [];
+            game.flagPlanted = false;
+            game.showingIntro = false;
+            game.missionPhase = 'landing';
+            game.commandModule.visible = false;
+            game.commandModule.x = 0;
+            game.commandModule.angle = 0;
+            game.commandModule.docked = false;
+            game.orbitStabilization.countdown = 10;
+            game.orbitStabilization.isStable = false;
+            game.orbitStabilization.timeStable = 0;
+            game.rcsEnabled = false;
+            game.rcsPlumes = [];
+            document.getElementById('message').textContent = '';
+            document.getElementById('message').className = '';
+        }
+
+        // Create debris when crashing
+        function createDebris(x, y, vx, vy, angle) {
+            game.debris = [];
+
+            // Main body piece
+            game.debris.push({
+                x: x,
+                y: y + 0.5,
+                vx: vx + (Math.random() - 0.5) * 5,
+                vy: vy - Math.random() * 3,
+                angle: angle,
+                angularVel: (Math.random() - 0.5) * 0.3,
+                width: 3,
+                height: 3,
+                color: '#ccc',
+                type: 'body'
+            });
+
+            // Window piece
+            game.debris.push({
+                x: x + (Math.random() - 0.5) * 1,
+                y: y + 1,
+                vx: vx + (Math.random() - 0.5) * 8,
+                vy: vy - Math.random() * 5,
+                angle: Math.random() * Math.PI * 2,
+                angularVel: (Math.random() - 0.5) * 0.5,
+                width: 1.6,
+                height: 1,
+                color: '#48f',
+                type: 'window'
+            });
+
+            // Left leg piece
+            game.debris.push({
+                x: x - 1.5,
+                y: y + 1.5,
+                vx: vx - Math.random() * 6 - 2,
+                vy: vy - Math.random() * 4,
+                angle: angle - Math.PI / 4,
+                angularVel: -(Math.random() * 0.4 + 0.2),
+                width: 2.5,
+                height: 0.3,
+                color: '#ccc',
+                type: 'leg'
+            });
+
+            // Right leg piece
+            game.debris.push({
+                x: x + 1.5,
+                y: y + 1.5,
+                vx: vx + Math.random() * 6 + 2,
+                vy: vy - Math.random() * 4,
+                angle: angle + Math.PI / 4,
+                angularVel: (Math.random() * 0.4 + 0.2),
+                width: 2.5,
+                height: 0.3,
+                color: '#ccc',
+                type: 'leg'
+            });
+
+            // Add some small fragments
+            for (let i = 0; i < 6; i++) {
+                game.debris.push({
+                    x: x + (Math.random() - 0.5) * 2,
+                    y: y + Math.random() * 2,
+                    vx: vx + (Math.random() - 0.5) * 15,
+                    vy: vy - Math.random() * 8,
+                    angle: Math.random() * Math.PI * 2,
+                    angularVel: (Math.random() - 0.5) * 0.8,
+                    width: 0.3 + Math.random() * 0.5,
+                    height: 0.3 + Math.random() * 0.5,
+                    color: '#aaa',
+                    type: 'fragment'
+                });
+            }
+        }
+
+        // Handle input
+        function handleInput() {
+            if (game.crashed || game.commandModule.docked) return; // No control when crashed or docked
+
+            // Fine control mode with Shift key (10x slower for precision landing)
+            const fineControl = keys['Shift'];
+            const controlMultiplier = fineControl ? 0.1 : 1.0;
+
+            // RCS mode - different control scheme (horizon-relative, absolute coordinates)
+            if (game.rcsEnabled) {
+                // Clear any RCS plumes from previous frame
+                game.rcsPlumes = [];
+
+                // RCS thrust applied in absolute world coordinates (horizon-relative)
+                if (keys['ArrowUp']) {
+                    // Move up (away from lunar surface)
+                    game.vy += game.rcsThrust * game.dt;
+                    game.rcsPlumes.push({direction: 'down', intensity: 1}); // Plume opposite to thrust
+                }
+                if (keys['ArrowDown']) {
+                    // Move down (toward lunar surface)
+                    game.vy -= game.rcsThrust * game.dt;
+                    game.rcsPlumes.push({direction: 'up', intensity: 1});
+                }
+                if (keys['ArrowLeft']) {
+                    // Move left horizontally
+                    game.vx -= game.rcsThrust * game.dt;
+                    game.rcsPlumes.push({direction: 'right', intensity: 1});
+                }
+                if (keys['ArrowRight']) {
+                    // Move right horizontally
+                    game.vx += game.rcsThrust * game.dt;
+                    game.rcsPlumes.push({direction: 'left', intensity: 1});
+                }
+            } else {
+                // Normal control mode
+                // Thrust control
+                if (keys['ArrowUp']) {
+                    game.thrustPercent = Math.min(100, game.thrustPercent + THRUST_INCREMENT * 2 * game.dt / 0.016 * controlMultiplier);
+                }
+                if (keys['ArrowDown']) {
+                    game.thrustPercent = Math.max(0, game.thrustPercent - THRUST_INCREMENT * 2 * game.dt / 0.016 * controlMultiplier);
+                }
+
+                // Angle control
+                if (keys['ArrowLeft']) {
+                    game.angle -= 0.02 * controlMultiplier;
+                }
+                if (keys['ArrowRight']) {
+                    game.angle += 0.02 * controlMultiplier;
+                }
+            }
+        }
+
+        // Update physics
+        function updatePhysics() {
+            // Check for takeoff while landed (must be before early return)
+            if (game.landed && game.thrustPercent > 0) {
+                // Apply thrust to lift off
+                const thrustForce = (game.thrustPercent / 100) * MAX_THRUST;
+                const thrustY = thrustForce * Math.cos(game.angle);
+
+                // If thrust exceeds gravity, lift off
+                if (thrustY > MOON_GRAVITY) {
+                    game.landed = false;
+                    game.missionPhase = 'return';
+                    document.getElementById('message').textContent = '';
+                    document.getElementById('message').className = '';
+                }
+            }
+
+            if (game.landed || game.crashed) return;
+
+            // Calculate thrust force
+            const thrustForce = (game.thrustPercent / 100) * MAX_THRUST;
+
+            // Thrust components (angle 0 = upward thrust)
+            const thrustX = thrustForce * Math.sin(game.angle);
+            const thrustY = thrustForce * Math.cos(game.angle);
+
+            // Orbital mechanics: centrifugal force opposes gravity
+            // Distance from moon center
+            const distanceFromCenter = MOON_RADIUS + game.y;
+
+            // Centrifugal acceleration = v²/r (opposes gravity, keeps you in orbit)
+            const centrifugalAccel = (game.vx * game.vx) / distanceFromCenter;
+
+            // Acceleration (no drag in vacuum)
+            const ax = thrustX;
+            const ay = -MOON_GRAVITY + centrifugalAccel + thrustY;
+
+            // Update velocity
+            game.vx += ax * game.dt;
+            game.vy += ay * game.dt;
+
+            // Update position
+            game.x += game.vx * game.dt;
+            game.y += game.vy * game.dt;
+
+            // Check landing/crash - legs are 25 pixels (2.5m at scale 10) below center
+            // Calculate leg positions with rotation
+            const legLength = 2.5; // meters below center to leg tips
+
+            // Left leg tip position (relative to center)
+            const leftLegX = -2.5 * Math.sin(game.angle) + legLength * Math.cos(game.angle);
+            const leftLegY = -2.5 * Math.cos(game.angle) - legLength * Math.sin(game.angle);
+
+            // Right leg tip position (relative to center)
+            const rightLegX = 2.5 * Math.sin(game.angle) + legLength * Math.cos(game.angle);
+            const rightLegY = 2.5 * Math.cos(game.angle) - legLength * Math.sin(game.angle);
+
+            // Check if either leg has touched the ground (altitude - leg height <= 0)
+            const leftLegAltitude = game.y + leftLegY;
+            const rightLegAltitude = game.y + rightLegY;
+            const lowestLegAltitude = Math.min(leftLegAltitude, rightLegAltitude);
+
+            if (lowestLegAltitude <= 0) {
+                // Stop at ground level (adjust center position so legs are on ground)
+                game.y = game.y - lowestLegAltitude;
+
+                const totalSpeed = Math.sqrt(game.vx * game.vx + game.vy * game.vy);
+                const verticalSpeed = Math.abs(game.vy);
+                const horizontalSpeed = Math.abs(game.vx);
+
+                // Check landing conditions: slow vertical and horizontal speed, and nearly upright
+                if (verticalSpeed <= SAFE_LANDING_SPEED && horizontalSpeed <= SAFE_LANDING_SPEED && Math.abs(game.angle) < 0.3) {
+                    if (!game.landed && game.missionPhase === 'landing') {
+                        game.landed = true;
+                        game.missionPhase = 'landed';
+                        game.flagPlanted = true;
+                        document.getElementById('message').textContent = 'SUCCESSFUL LANDING! Flag planted for all mankind. Press thrust to return to orbit.';
+                        document.getElementById('message').className = 'win';
+                    }
+                    game.vx = 0;
+                    game.vy = 0;
+                } else if (!game.landed) {
+                    // Crash on first touchdown if too fast
+                    game.crashed = true;
+                    // Store crater position
+                    game.craterX = game.x;
+                    game.craterY = 0;
+                    // Create debris with current position and velocity
+                    createDebris(game.x, game.y, game.vx, game.vy, game.angle);
+                    document.getElementById('message').textContent = 'CRASH!';
+                    document.getElementById('message').className = 'crash';
+                }
+            }
+
+            // Check for orbit stabilization conditions
+            if (game.missionPhase === 'return') {
+                // Check if in stable orbit range
+                const inAltitudeRange = game.y >= 10000 && game.y <= 10500;
+                const atOrbitalSpeed = Math.abs(game.vx) >= 1666;
+
+                if (inAltitudeRange && atOrbitalSpeed) {
+                    // Enter stabilizing phase
+                    if (game.missionPhase !== 'stabilizing') {
+                        game.missionPhase = 'stabilizing';
+                        game.orbitStabilization.isStable = true;
+                        game.orbitStabilization.timeStable = 0;
+                        game.orbitStabilization.countdown = 10;
+                    }
+                } else {
+                    // Reset if conditions not met
+                    game.orbitStabilization.isStable = false;
+                    game.orbitStabilization.timeStable = 0;
+                    game.orbitStabilization.countdown = 10;
+                }
+            }
+
+            // Update orbit stabilization countdown
+            if (game.missionPhase === 'stabilizing') {
+                const inAltitudeRange = game.y >= 10000 && game.y <= 10500;
+                const atOrbitalSpeed = Math.abs(game.vx) >= 1666;
+
+                if (inAltitudeRange && atOrbitalSpeed) {
+                    game.orbitStabilization.timeStable += game.dt;
+                    game.orbitStabilization.countdown = Math.max(0, 10 - game.orbitStabilization.timeStable);
+
+                    // Spawn command module after countdown
+                    if (game.orbitStabilization.countdown <= 0 && !game.commandModule.visible) {
+                        game.commandModule.visible = true;
+                        game.commandModule.x = game.x + 1000; // 1000m ahead
+                        game.missionPhase = 'docking';
+                        document.getElementById('message').textContent = 'Command Module detected! Use RCS thrusters for precision docking.';
+                        document.getElementById('message').className = 'win';
+                    }
+                } else {
+                    // Lost stable orbit, reset countdown
+                    game.missionPhase = 'return';
+                    game.orbitStabilization.isStable = false;
+                    game.orbitStabilization.timeStable = 0;
+                    game.orbitStabilization.countdown = 10;
+                }
+            }
+
+            // Update command module orbit (it maintains orbital velocity)
+            if (game.commandModule.visible && !game.commandModule.docked) {
+                game.commandModule.x += game.commandModule.vx * game.dt;
+            }
+
+            // Check docking and collision conditions
+            if (game.missionPhase === 'docking' && !game.commandModule.docked) {
+                // Calculate center-to-center distance
+                const distX = game.x - game.commandModule.x;
+                const distY = game.y - game.commandModule.y;
+                const centerDistance = Math.sqrt(distX * distX + distY * distY);
+
+                // Calculate docking port positions (world coordinates)
+                // LM docking port is at (0, -25) pixels in local coords = 2.5 meters
+                // In world coords, Y is positive upward (altitude), opposite from screen coords
+                const lmDockX = game.x + 2.5 * Math.sin(game.angle);
+                const lmDockY = game.y + 2.5 * Math.cos(game.angle);
+                // CM docking port is at (0, -15) pixels in local coords = 1.5 meters
+                const cmDockX = game.commandModule.x + 1.5 * Math.sin(game.commandModule.angle);
+                const cmDockY = game.commandModule.y + 1.5 * Math.cos(game.commandModule.angle);
+
+                // Calculate docking port distance
+                const dockDistX = lmDockX - cmDockX;
+                const dockDistY = lmDockY - cmDockY;
+                const dockDistance = Math.sqrt(dockDistX * dockDistX + dockDistY * dockDistY);
+
+                const relVx = game.vx - game.commandModule.vx;
+                const relVy = game.vy;
+                const relSpeed = Math.sqrt(relVx * relVx + relVy * relVy);
+
+                // Check for collision with command module
+                if (centerDistance < 50) {
+                    // Docking successful if docking ports close enough, slow relative velocity, and aligned
+                    // For top-to-top docking, craft must be 180° apart so ports face each other
+                    const angleAlign = Math.abs(angleDifference(game.angle, game.commandModule.angle));
+                    const oppositeAlign = Math.abs(angleAlign - Math.PI); // Distance from 180°
+                    if (dockDistance < 2 && relSpeed < 0.5 && oppositeAlign < 0.3) {
+                        game.commandModule.docked = true;
+                        game.missionPhase = 'complete';
+                        // Lock velocities together - preserve current motion
+                        game.vx = game.commandModule.vx;
+                        // Keep vertical velocity to maintain trajectory
+                        // game.vy remains unchanged
+                        document.getElementById('message').textContent = 'MISSION COMPLETE! Successfully docked with Command Module. You are ready to return to Earth!';
+                        document.getElementById('message').className = 'win';
+                    }
+                    // Crash if actually touching and too fast (> 2 m/s)
+                    else if (dockDistance < 3 && relSpeed > 2) {
+                        game.crashed = true;
+                        createDebris(game.x, game.y, game.vx, game.vy, game.angle);
+                        // Also create debris for command module
+                        for (let i = 0; i < 5; i++) {
+                            game.debris.push({
+                                x: game.commandModule.x + (Math.random() - 0.5) * 3,
+                                y: game.commandModule.y + Math.random() * 2,
+                                vx: game.commandModule.vx + (Math.random() - 0.5) * 10,
+                                vy: (Math.random() - 0.5) * 8,
+                                angle: Math.random() * Math.PI * 2,
+                                angularVel: (Math.random() - 0.5) * 0.6,
+                                width: 0.5 + Math.random() * 1,
+                                height: 0.5 + Math.random() * 1,
+                                color: '#bbb',
+                                type: 'fragment'
+                            });
+                        }
+                        game.commandModule.visible = false;
+                        document.getElementById('message').textContent = 'COLLISION! Docking failed - both craft destroyed!';
+                        document.getElementById('message').className = 'crash';
+                    }
+                    // Bounce if medium speed (0.5-2 m/s) and close
+                    else if (relSpeed > 0.5 && relSpeed <= 2 && dockDistance < 3) {
+                        // Calculate bounce direction (using center-to-center vector)
+                        const nx = distX / centerDistance;
+                        const ny = distY / centerDistance;
+
+                        // Apply bounce (elastic collision)
+                        const bounceForce = relSpeed * 0.7; // 70% elastic
+                        game.vx += nx * bounceForce;
+                        game.vy += ny * bounceForce;
+                        game.commandModule.x -= nx * bounceForce * game.dt * 20;
+                    }
+                }
+            }
+
+            // Update debris physics
+            if (game.crashed && game.debris.length > 0) {
+                // Calculate center of mass of debris to keep camera centered
+                let totalMass = 0;
+                let centerX = 0;
+                let centerY = 0;
+
+                for (let piece of game.debris) {
+                    // Apply gravity
+                    piece.vy += MOON_GRAVITY * game.dt;
+
+                    // Update position
+                    piece.x += piece.vx * game.dt;
+                    piece.y += piece.vy * game.dt;
+
+                    // Update rotation
+                    piece.angle += piece.angularVel;
+
+                    // Ground collision with bounce
+                    if (piece.y <= 0) {
+                        piece.y = 0;
+                        piece.vy *= -0.4; // Bounce with energy loss
+                        piece.vx *= 0.7; // Friction
+                        piece.angularVel *= 0.8; // Rotational damping
+
+                        // Stop if moving very slowly
+                        if (Math.abs(piece.vy) < 0.5 && Math.abs(piece.vx) < 0.5) {
+                            piece.vy = 0;
+                            piece.vx *= 0.9; // Continued friction
+                            piece.angularVel *= 0.9;
+                        }
+                    }
+
+                    // Accumulate center of mass (weighted by size)
+                    const mass = piece.width * piece.height;
+                    centerX += piece.x * mass;
+                    centerY += piece.y * mass;
+                    totalMass += mass;
+                }
+
+                // Update camera position to follow debris center of mass
+                if (totalMass > 0) {
+                    game.x = centerX / totalMass;
+                    game.y = centerY / totalMass;
+                }
+            }
+        }
+
+        // Render game
+        function render() {
+            // Clear canvas
+            ctx.fillStyle = '#000';
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+            // Scale: pixels per meter (10 means 1 meter = 10 pixels, very zoomed in)
+            const scale = 10;
+
+            // Lander is centered on screen
+            const landerScreenX = canvas.width / 2;
+            const landerScreenY = canvas.height / 2;
+
+            // Draw stars (parallax effect - move slower than foreground)
+            ctx.fillStyle = '#fff';
+
+            // Parallax offsets (stars move slower than lander)
+            const starParallax = 0.1;
+            const starOffsetX = game.x * scale * starParallax;
+            const starOffsetY = (STARTING_ALTITUDE - game.y) * scale * starParallax;
+
+            // Star field tiling size
+            const starTileSize = 300;
+
+            // Calculate which tiles we need to draw to cover the screen
+            const tilesX = Math.ceil(canvas.width / starTileSize) + 2;
+            const tilesY = Math.ceil(canvas.height / starTileSize) + 2;
+
+            const startTileX = Math.floor(starOffsetX / starTileSize);
+            const startTileY = Math.floor(starOffsetY / starTileSize);
+
+            // Draw star tiles
+            for (let ty = 0; ty < tilesY; ty++) {
+                for (let tx = 0; tx < tilesX; tx++) {
+                    const tileX = startTileX + tx;
+                    const tileY = startTileY + ty;
+
+                    // Generate stars for this tile (deterministic based on tile coords)
+                    for (let s = 0; s < 10; s++) {
+                        // Pseudo-random position based on tile coords and star index
+                        const seed = (tileX * 73856093) ^ (tileY * 19349663) ^ (s * 83492791);
+                        const rand1 = Math.abs(Math.sin(seed)) * starTileSize;
+                        const rand2 = Math.abs(Math.cos(seed * 1.5)) * starTileSize;
+
+                        const worldX = tileX * starTileSize + rand1;
+                        const worldY = tileY * starTileSize + rand2;
+
+                        const screenX = worldX - starOffsetX;
+                        const screenY = worldY - starOffsetY;
+
+                        // Only draw if on screen
+                        if (screenX >= -5 && screenX <= canvas.width + 5 &&
+                            screenY >= -5 && screenY <= canvas.height + 5) {
+
+                            // Vary star brightness
+                            const brightness = Math.abs(Math.sin(seed * 2.1)) * 155 + 100;
+                            ctx.fillStyle = `rgb(${brightness}, ${brightness}, ${brightness})`;
+
+                            // Vary star size slightly
+                            const size = Math.abs(Math.sin(seed * 3.7)) > 0.9 ? 2 : 1;
+                            ctx.fillRect(screenX, screenY, size, size);
+                        }
+                    }
+                }
+            }
+
+            // Calculate ground position relative to lander
+            const groundScreenY = landerScreenY + game.y * scale;
+
+            // Draw background mountains only in final approach (below 250m)
+            if (game.y < 250 && groundScreenY > -100) {
+                const mountainParallax = 0.3; // Mountains move slower (further away)
+                const mountainOffsetX = game.x * scale * mountainParallax;
+                const mountainBaseY = groundScreenY - 50;
+
+                // Use tiling system for smooth mountain rendering
+                const mountainSegmentWidth = 600;
+                const startSegment = Math.floor((mountainOffsetX - 600) / mountainSegmentWidth);
+                const endSegment = Math.ceil((mountainOffsetX + canvas.width + 600) / mountainSegmentWidth);
+
+                // Draw back layer (darker, more distant) - smooth small hills
+                ctx.fillStyle = '#333';
+                ctx.beginPath();
+                ctx.moveTo(0, canvas.height);
+
+                // Generate smooth continuous mountain profile
+                const backPoints = [];
+                for (let seg = startSegment - 1; seg <= endSegment + 1; seg++) {
+                    const seed1 = seg * 73856093;
+                    const heightVar1 = Math.abs(Math.sin(seed1 * 0.001));
+                    const height = 40 + (heightVar1 * 260); // Taller: 40-300px
+                    backPoints.push(height);
+                }
+
+                // Draw with smoothing between segments
+                const pointsPerSegment = 20; // More points for even smoother curves
+                for (let seg = startSegment; seg <= endSegment; seg++) {
+                    const segIdx = seg - startSegment + 1;
+                    const segmentBaseX = seg * mountainSegmentWidth - mountainOffsetX;
+
+                    const prevHeight = backPoints[segIdx - 1];
+                    const currHeight = backPoints[segIdx];
+                    const nextHeight = backPoints[segIdx + 1];
+
+                    for (let p = 0; p <= pointsPerSegment; p++) {
+                        const t = p / pointsPerSegment;
+                        const x = segmentBaseX + (t * mountainSegmentWidth);
+
+                        // Smooth interpolation using neighboring segments with smoothstep
+                        let height;
+                        if (t < 0.5) {
+                            const localT = t * 2;
+                            const smoothT = localT * localT * (3 - 2 * localT); // Smoothstep
+                            height = prevHeight * (1 - smoothT) + currHeight * smoothT;
+                        } else {
+                            const localT = (t - 0.5) * 2;
+                            const smoothT = localT * localT * (3 - 2 * localT); // Smoothstep
+                            height = currHeight * (1 - smoothT) + nextHeight * smoothT;
+                        }
+
+                        const y = mountainBaseY - height;
+                        ctx.lineTo(x, y);
+                    }
+                }
+
+                ctx.lineTo(canvas.width, canvas.height);
+                ctx.closePath();
+                ctx.fill();
+
+                // Draw front layer (lighter, closer) - smooth small hills
+                ctx.fillStyle = '#444';
+                ctx.beginPath();
+                ctx.moveTo(0, canvas.height);
+
+                // Generate smooth continuous mountain profile
+                const frontPoints = [];
+                for (let seg = startSegment - 1; seg <= endSegment + 1; seg++) {
+                    const seed1 = (seg + 1000) * 83492791;
+                    const heightVar1 = Math.abs(Math.sin(seed1 * 0.001));
+                    const height = 60 + (heightVar1 * 340); // Taller: 60-400px
+                    frontPoints.push(height);
+                }
+
+                // Draw with smoothing between segments
+                for (let seg = startSegment; seg <= endSegment; seg++) {
+                    const segIdx = seg - startSegment + 1;
+                    const segmentBaseX = seg * mountainSegmentWidth - mountainOffsetX;
+
+                    const prevHeight = frontPoints[segIdx - 1];
+                    const currHeight = frontPoints[segIdx];
+                    const nextHeight = frontPoints[segIdx + 1];
+
+                    for (let p = 0; p <= pointsPerSegment; p++) {
+                        const t = p / pointsPerSegment;
+                        const x = segmentBaseX + (t * mountainSegmentWidth);
+
+                        // Smooth interpolation using neighboring segments with smoothstep
+                        let height;
+                        if (t < 0.5) {
+                            const localT = t * 2;
+                            const smoothT = localT * localT * (3 - 2 * localT); // Smoothstep
+                            height = prevHeight * (1 - smoothT) + currHeight * smoothT;
+                        } else {
+                            const localT = (t - 0.5) * 2;
+                            const smoothT = localT * localT * (3 - 2 * localT); // Smoothstep
+                            height = currHeight * (1 - smoothT) + nextHeight * smoothT;
+                        }
+
+                        const y = mountainBaseY - height;
+                        ctx.lineTo(x, y);
+                    }
+                }
+
+                ctx.lineTo(canvas.width, canvas.height);
+                ctx.closePath();
+                ctx.fill();
+            }
+
+            // Only draw ground if it's visible on screen
+            if (groundScreenY > -100) {
+                const groundHeight = 100;
+
+                // Draw moon surface
+                ctx.fillStyle = '#666';
+                ctx.fillRect(0, groundScreenY, canvas.width, groundHeight + canvas.height);
+
+                // Draw terrain features (craters, rocks)
+                ctx.fillStyle = '#555';
+                ctx.beginPath();
+                for (let i = 0; i < 20; i++) {
+                    let craterX = (i * 283.7 - game.x * scale * 0.5) % canvas.width;
+                    if (craterX < 0) craterX += canvas.width;
+                    const craterSize = 10 + (i * 7) % 20;
+                    ctx.moveTo(craterX + craterSize, groundScreenY + 25);
+                    ctx.arc(craterX, groundScreenY + 25, craterSize, 0, Math.PI * 2);
+                }
+                ctx.fill();
+
+                // Draw crash crater if crashed
+                if (game.crashed) {
+                    const crashCraterX = canvas.width / 2 + (game.craterX - game.x) * scale;
+                    const craterRadius = 40;
+
+                    ctx.fillStyle = '#444';
+                    ctx.beginPath();
+                    ctx.arc(crashCraterX, groundScreenY + 15, craterRadius, 0, Math.PI * 2);
+                    ctx.fill();
+
+                    ctx.fillStyle = '#333';
+                    ctx.beginPath();
+                    ctx.arc(crashCraterX, groundScreenY + 15, craterRadius * 0.6, 0, Math.PI * 2);
+                    ctx.fill();
+                }
+
+                // Draw landing pad if close to ground
+                if (game.y < 500) {
+                    const padX = canvas.width / 2 - game.x * scale;
+                    ctx.fillStyle = '#0f0';
+                    ctx.fillRect(padX - 50, groundScreenY - 5, 100, 5);
+                    ctx.strokeStyle = '#0f0';
+                    ctx.lineWidth = 2;
+                    // Landing pad markers
+                    ctx.beginPath();
+                    ctx.moveTo(padX - 50, groundScreenY - 5);
+                    ctx.lineTo(padX - 50, groundScreenY - 20);
+                    ctx.moveTo(padX + 50, groundScreenY - 5);
+                    ctx.lineTo(padX + 50, groundScreenY - 20);
+                    ctx.stroke();
+                }
+
+                // Draw flag when landed successfully
+                if (game.flagPlanted) {
+                    const flagX = canvas.width / 2 + (game.x - game.x - 3) * scale; // 3m to left of lander
+                    const flagPoleHeight = 40;
+
+                    // Flag pole
+                    ctx.strokeStyle = '#ccc';
+                    ctx.lineWidth = 2;
+                    ctx.beginPath();
+                    ctx.moveTo(flagX - 30, groundScreenY);
+                    ctx.lineTo(flagX - 30, groundScreenY - flagPoleHeight);
+                    ctx.stroke();
+
+                    // American flag
+                    ctx.fillStyle = '#fff';
+                    ctx.fillRect(flagX - 30, groundScreenY - flagPoleHeight, 25, 15);
+
+                    // Red stripes
+                    ctx.fillStyle = '#c00';
+                    for (let i = 0; i < 7; i += 2) {
+                        ctx.fillRect(flagX - 30, groundScreenY - flagPoleHeight + i * 2.14, 25, 2.14);
+                    }
+
+                    // Blue canton
+                    ctx.fillStyle = '#00247d';
+                    ctx.fillRect(flagX - 30, groundScreenY - flagPoleHeight, 10, 8);
+
+                    // Stars (simplified)
+                    ctx.fillStyle = '#fff';
+                    for (let i = 0; i < 12; i++) {
+                        const sx = flagX - 28 + (i % 3) * 3;
+                        const sy = groundScreenY - flagPoleHeight + 2 + Math.floor(i / 3) * 2;
+                        ctx.fillRect(sx, sy, 1, 1);
+                    }
+                }
+            }
+
+            // Draw altitude reference lines
+            ctx.strokeStyle = '#333';
+            ctx.lineWidth = 1;
+            ctx.setLineDash([5, 5]);
+            for (let alt = 1000; alt <= 10000; alt += 1000) {
+                const lineY = landerScreenY + alt * scale;
+                if (lineY > 0 && lineY < canvas.height) {
+                    ctx.beginPath();
+                    ctx.moveTo(0, lineY);
+                    ctx.lineTo(canvas.width, lineY);
+                    ctx.stroke();
+
+                    // Label
+                    ctx.fillStyle = '#333';
+                    ctx.font = '12px monospace';
+                    ctx.fillText(alt + 'm', 10, lineY - 5);
+                }
+            }
+            ctx.setLineDash([]);
+
+            // Ground effect from thrusters when close to surface (starts at 30m)
+            if (game.thrustPercent > 0 && game.y < 30 && !game.landed && !game.crashed && groundScreenY > 0) {
+                const effectIntensity = (game.thrustPercent / 100) * (1 - game.y / 30);
+                const effectRadius = 30 + (effectIntensity * 70);
+
+                // Draw expanding dust cloud
+                ctx.save();
+                ctx.globalAlpha = effectIntensity * 0.6;
+
+                // Multiple dust rings for layered effect
+                for (let ring = 0; ring < 3; ring++) {
+                    const ringRadius = effectRadius + (ring * 25);
+                    const ringAlpha = 1 - (ring * 0.3);
+
+                    ctx.strokeStyle = `rgba(150, 150, 150, ${ringAlpha})`;
+                    ctx.lineWidth = 3 + (2 - ring) * 2;
+                    ctx.beginPath();
+                    ctx.ellipse(landerScreenX, groundScreenY, ringRadius, ringRadius * 0.3, 0, 0, Math.PI * 2);
+                    ctx.stroke();
+                }
+
+                // Dust particles radiating outward
+                const particleCount = Math.floor(8 + effectIntensity * 12);
+                for (let i = 0; i < particleCount; i++) {
+                    const angle = (i / particleCount) * Math.PI * 2;
+                    const distance = effectRadius * (0.5 + Math.random() * 0.5);
+                    const px = landerScreenX + Math.cos(angle) * distance;
+                    const py = groundScreenY + Math.sin(angle) * distance * 0.3;
+
+                    ctx.fillStyle = `rgba(180, 180, 180, ${effectIntensity * 0.8})`;
+                    ctx.beginPath();
+                    ctx.arc(px, py, 2 + Math.random() * 2, 0, Math.PI * 2);
+                    ctx.fill();
+                }
+
+                ctx.restore();
+            }
+
+            // Draw lander or debris
+            if (!game.crashed) {
+                // Draw intact lander (centered)
+                ctx.save();
+                ctx.translate(landerScreenX, landerScreenY);
+                ctx.rotate(game.angle);
+
+                // Lander body
+                ctx.fillStyle = '#ccc';
+                ctx.fillRect(-15, -20, 30, 30);
+
+                // Lander legs
+                ctx.strokeStyle = '#ccc';
+                ctx.lineWidth = 2;
+                ctx.beginPath();
+                ctx.moveTo(-15, 10);
+                ctx.lineTo(-25, 25);
+                ctx.moveTo(15, 10);
+                ctx.lineTo(25, 25);
+                ctx.stroke();
+
+                // Lander window
+                ctx.fillStyle = '#48f';
+                ctx.fillRect(-8, -12, 16, 10);
+
+                // Extendable docking port (top of lander) when within 10m of CM
+                if (game.commandModule.visible && !game.commandModule.docked) {
+                    const distX = game.x - game.commandModule.x;
+                    const distY = game.y - game.commandModule.y;
+                    const distance = Math.sqrt(distX * distX + distY * distY);
+
+                    if (distance < 10) {
+                        // Draw extended docking port
+                        ctx.fillStyle = '#aaa';
+                        ctx.fillRect(-3, -25, 6, 8);
+                        ctx.fillStyle = '#666';
+                        ctx.fillRect(-4, -27, 8, 2);
+
+                        // Docking ring
+                        ctx.strokeStyle = '#0f0';
+                        ctx.lineWidth = 2;
+                        ctx.beginPath();
+                        ctx.arc(0, -25, 6, 0, Math.PI * 2);
+                        ctx.stroke();
+                    }
+                }
+
+                ctx.restore();
+
+                // RCS plumes (gas puffs) - drawn in world space AFTER rotation restore
+                if (game.rcsEnabled && game.rcsPlumes.length > 0) {
+                    ctx.save();
+                    ctx.translate(landerScreenX, landerScreenY);
+
+                    for (let plume of game.rcsPlumes) {
+                        ctx.save();
+                        ctx.globalAlpha = 0.6;
+
+                        // Draw small gas puffs based on world-space direction
+                        switch(plume.direction) {
+                            case 'down': // Thrust up (world), plume down (world)
+                                for (let i = 0; i < 3; i++) {
+                                    ctx.fillStyle = i === 0 ? '#aaa' : '#888';
+                                    ctx.beginPath();
+                                    ctx.ellipse(0, 25 + i * 10, 6 - i, 4 - i, 0, 0, Math.PI * 2);
+                                    ctx.fill();
+                                }
+                                break;
+                            case 'up': // Thrust down (world), plume up (world)
+                                for (let i = 0; i < 3; i++) {
+                                    ctx.fillStyle = i === 0 ? '#aaa' : '#888';
+                                    ctx.beginPath();
+                                    ctx.ellipse(0, -25 - i * 10, 6 - i, 4 - i, 0, 0, Math.PI * 2);
+                                    ctx.fill();
+                                }
+                                break;
+                            case 'right': // Thrust left (world), plume right (world)
+                                for (let i = 0; i < 3; i++) {
+                                    ctx.fillStyle = i === 0 ? '#aaa' : '#888';
+                                    ctx.beginPath();
+                                    ctx.ellipse(25 + i * 10, 0, 4 - i, 6 - i, 0, 0, Math.PI * 2);
+                                    ctx.fill();
+                                }
+                                break;
+                            case 'left': // Thrust right (world), plume left (world)
+                                for (let i = 0; i < 3; i++) {
+                                    ctx.fillStyle = i === 0 ? '#aaa' : '#888';
+                                    ctx.beginPath();
+                                    ctx.ellipse(-25 - i * 10, 0, 4 - i, 6 - i, 0, 0, Math.PI * 2);
+                                    ctx.fill();
+                                }
+                                break;
+                        }
+                        ctx.restore();
+                    }
+                    ctx.restore();
+                }
+
+                // Regular thrust flame (only when not using RCS)
+                if (game.thrustPercent > 0 && !game.landed && !game.rcsEnabled) {
+                    ctx.save();
+                    ctx.translate(landerScreenX, landerScreenY);
+                    ctx.rotate(game.angle);
+                    // Regular thrust flame - longer and more dynamic
+                    const flameLength = (game.thrustPercent / 100) * 80; // Increased from 30 to 80
+                    ctx.fillStyle = '#ff0';
+                    ctx.beginPath();
+                    ctx.moveTo(-8, 10);
+                    ctx.lineTo(0, 10 + flameLength);
+                    ctx.lineTo(8, 10);
+                    ctx.closePath();
+                    ctx.fill();
+
+                    ctx.fillStyle = '#f80';
+                    ctx.beginPath();
+                    ctx.moveTo(-5, 10);
+                    ctx.lineTo(0, 10 + flameLength * 0.6);
+                    ctx.lineTo(5, 10);
+                    ctx.closePath();
+                    ctx.fill();
+
+                    ctx.restore();
+                }
+            } else {
+                // Draw debris pieces tumbling across surface
+                for (let piece of game.debris) {
+                    const pieceScreenX = landerScreenX + (piece.x - game.x) * scale;
+                    const pieceScreenY = landerScreenY + (game.y - piece.y) * scale;
+
+                    ctx.save();
+                    ctx.translate(pieceScreenX, pieceScreenY);
+                    ctx.rotate(piece.angle);
+
+                    ctx.fillStyle = piece.color;
+                    const w = piece.width * scale;
+                    const h = piece.height * scale;
+                    ctx.fillRect(-w/2, -h/2, w, h);
+
+                    ctx.restore();
+                }
+            }
+
+            // Draw velocity vector as arrow (offset from lander) - only when not crashed
+            const velocityMag = Math.sqrt(game.vx * game.vx + game.vy * game.vy);
+            if (velocityMag > 0.1 && !game.crashed) { // Only draw if moving and not crashed
+                const velocityScale = 0.05;
+                const offsetDistance = 50; // Start arrow 50 pixels from lander center
+
+                // Normalize velocity direction
+                const velDirX = game.vx / velocityMag;
+                const velDirY = -game.vy / velocityMag; // Negative because screen Y is inverted
+
+                // Start point (offset from lander in velocity direction)
+                const startX = landerScreenX + velDirX * offsetDistance;
+                const startY = landerScreenY + velDirY * offsetDistance;
+
+                // End point (scaled by velocity)
+                const endX = startX + game.vx * velocityScale;
+                const endY = startY - game.vy * velocityScale;
+
+                // Draw velocity line
+                ctx.strokeStyle = '#ff0';
+                ctx.lineWidth = 3;
+                ctx.beginPath();
+                ctx.moveTo(startX, startY);
+                ctx.lineTo(endX, endY);
+                ctx.stroke();
+
+                // Draw arrowhead
+                const arrowSize = 10;
+                const angle = Math.atan2(endY - startY, endX - startX);
+
+                ctx.fillStyle = '#ff0';
+                ctx.beginPath();
+                ctx.moveTo(endX, endY);
+                ctx.lineTo(
+                    endX - arrowSize * Math.cos(angle - Math.PI / 6),
+                    endY - arrowSize * Math.sin(angle - Math.PI / 6)
+                );
+                ctx.lineTo(
+                    endX - arrowSize * Math.cos(angle + Math.PI / 6),
+                    endY - arrowSize * Math.sin(angle + Math.PI / 6)
+                );
+                ctx.closePath();
+                ctx.fill();
+            }
+
+            // Draw command module when visible
+            if (game.commandModule.visible) {
+                const cmScreenX = landerScreenX + (game.commandModule.x - game.x) * scale;
+                const cmScreenY = landerScreenY + (game.y - game.commandModule.y) * scale;
+
+                // Calculate distance and direction
+                const distX = game.commandModule.x - game.x;
+                const distY = game.commandModule.y - game.y;
+                const centerDistance = Math.sqrt(distX * distX + distY * distY);
+
+                // Calculate docking port positions for accurate distance display
+                // In world coords, Y is positive upward (altitude)
+                // Docking ports: LM at 2.5m, CM at 1.5m from center
+                const lmDockX = game.x + 2.5 * Math.sin(game.angle);
+                const lmDockY = game.y + 2.5 * Math.cos(game.angle);
+                const cmDockX = game.commandModule.x + 1.5 * Math.sin(game.commandModule.angle);
+                const cmDockY = game.commandModule.y + 1.5 * Math.cos(game.commandModule.angle);
+                const dockDistX = lmDockX - cmDockX;
+                const dockDistY = lmDockY - cmDockY;
+                const dockDistance = Math.sqrt(dockDistX * dockDistX + dockDistY * dockDistY);
+
+                const relVx = game.vx - game.commandModule.vx;
+                const relVy = game.vy;
+                const relSpeed = Math.sqrt(relVx * relVx + relVy * relVy);
+
+                // Check if CM is on screen (with reasonable margin for visibility)
+                const margin = 50; // CM must be this far from edge to be considered "on screen"
+                const cmOnScreen = cmScreenX > margin && cmScreenX < canvas.width - margin &&
+                                   cmScreenY > margin && cmScreenY < canvas.height - margin;
+
+                // Draw command module if on screen (or if docked)
+                if (cmOnScreen || game.commandModule.docked) {
+                    // If docked, position CM so docking ports remain connected
+                    if (game.commandModule.docked) {
+                        // LM and CM are 180° apart for top-to-top docking
+                        // Distance between centers when docked = sum of docking port offsets
+                        // LM port at 2.5m + CM port at 1.5m = 4m apart
+                        game.commandModule.x = game.x + 4.0 * Math.sin(game.angle);
+                        game.commandModule.y = game.y + 4.0 * Math.cos(game.angle);
+                        game.commandModule.angle = game.angle + Math.PI; // 180° opposite
+                    }
+
+                    const finalCmScreenX = landerScreenX + (game.commandModule.x - game.x) * scale;
+                    const finalCmScreenY = landerScreenY + (game.y - game.commandModule.y) * scale;
+
+                    ctx.save();
+                    ctx.translate(finalCmScreenX, finalCmScreenY);
+
+                    // Command module body (cone shape, pointing upward for top-to-top docking)
+                    ctx.fillStyle = '#ddd';
+                    ctx.beginPath();
+                    ctx.moveTo(0, -15); // Point (top)
+                    ctx.lineTo(-15, 10); // Bottom left of base
+                    ctx.lineTo(15, 10); // Bottom right of base
+                    ctx.closePath();
+                    ctx.fill();
+
+                    // Docking port (at top, on the point) - highlighted when close
+                    if (centerDistance < 50) {
+                        // Color based on conditions
+                        let dockColor = '#f00'; // Red by default (not ready)
+                        const angleAlign = Math.abs(angleDifference(game.angle, game.commandModule.angle));
+                        const oppositeAlign = Math.abs(angleAlign - Math.PI); // Distance from 180°
+                        const isAligned = oppositeAlign < 0.3; // Within ~17° of 180° apart
+
+                        if (relSpeed < 0.5 && isAligned && dockDistance < 2) {
+                            dockColor = '#0f0'; // Green (ready to dock)
+                        } else if (isAligned && dockDistance < 50) {
+                            // Yellow when aligned (180° apart), show at longer range
+                            dockColor = '#ff0'; // Yellow (aligned, approaching)
+                        } else if (dockDistance < 10 && relSpeed < 2) {
+                            dockColor = '#ff0'; // Yellow (close, but not aligned)
+                        }
+
+                        ctx.fillStyle = dockColor;
+                        ctx.strokeStyle = dockColor;
+                        ctx.lineWidth = 2;
+                        ctx.beginPath();
+                        ctx.arc(0, -15, 8, 0, Math.PI * 2);
+                        ctx.stroke();
+                        ctx.fillRect(-5, -20, 10, 5);
+                    } else {
+                        ctx.fillStyle = '#888';
+                        ctx.fillRect(-5, -20, 10, 5);
+                    }
+
+                    // Windows
+                    ctx.fillStyle = '#48f';
+                    ctx.fillRect(-8, -5, 5, 5);
+                    ctx.fillRect(3, -5, 5, 5);
+
+                    ctx.restore();
+
+                    // Draw docking alignment indicator when close
+                    if (centerDistance < 50) {
+                        // Color code based on speed
+                        let speedColor = '#f00'; // Red (too fast)
+                        if (relSpeed < 0.5) {
+                            speedColor = '#0f0'; // Green (good)
+                        } else if (relSpeed < 1) {
+                            speedColor = '#ff0'; // Yellow (caution)
+                        }
+
+                        ctx.fillStyle = speedColor;
+                        ctx.font = '12px monospace';
+                        ctx.textAlign = 'left';
+                        ctx.fillText('Rel Speed: ' + relSpeed.toFixed(2) + ' m/s', 20, canvas.height - 80);
+
+                        // Alignment status with color - for top-to-top docking, need 180° apart
+                        const angleDiff = Math.abs(angleDifference(game.angle, game.commandModule.angle));
+                        const oppositeAlign = Math.abs(angleDiff - Math.PI); // Distance from 180°
+                        const angleOffsetDegrees = (oppositeAlign * 180 / Math.PI); // How far from 180°
+                        const alignOk = oppositeAlign < 0.3; // ~17 degrees tolerance
+                        ctx.fillStyle = alignOk ? '#0f0' : '#f00';
+                        ctx.fillText('Align: ' + (alignOk ? 'OK' : 'ADJUST') + ' (' + angleOffsetDegrees.toFixed(1) + '° off)', 20, canvas.height - 60);
+
+                        // Distance (docking port to docking port)
+                        ctx.fillStyle = dockDistance < 2 ? '#0f0' : '#ff0';
+                        ctx.fillText('Distance: ' + dockDistance.toFixed(1) + ' m', 20, canvas.height - 40);
+
+                        // Visual alignment indicator
+                        ctx.strokeStyle = alignOk ? '#0f0' : '#f00';
+                        ctx.lineWidth = 2;
+                        ctx.beginPath();
+                        ctx.arc(canvas.width / 2, canvas.height - 30, 15, 0, Math.PI * 2);
+                        ctx.stroke();
+
+                        // Docking target indicator pointing to docking port
+                        // Show when aligned (180° apart) regardless of distance
+                        const dockAngleAlign = Math.abs(angleDifference(game.angle, game.commandModule.angle));
+                        const dockOppositeAlign = Math.abs(dockAngleAlign - Math.PI);
+                        const dockIsAligned = dockOppositeAlign < 0.3;
+
+                        if (dockIsAligned || dockDistance < 20) {
+                            // Calculate LM docking port position based on its rotation
+                            // Docking port is at (0, -25) in local coords
+                            // After rotation: x' = 25*sin(θ), y' = -25*cos(θ)
+                            const lmDockOffsetX = 25 * Math.sin(game.angle);
+                            const lmDockOffsetY = -25 * Math.cos(game.angle);
+                            const lmTopX = landerScreenX + lmDockOffsetX;
+                            const lmTopY = landerScreenY + lmDockOffsetY; // Screen Y positive is down
+
+                            // Calculate CM docking port position based on its rotation
+                            // Docking port is at (0, -15) in local coords
+                            const cmDockOffsetX = 15 * Math.sin(game.commandModule.angle);
+                            const cmDockOffsetY = -15 * Math.cos(game.commandModule.angle);
+                            const cmTopX = finalCmScreenX + cmDockOffsetX;
+                            const cmTopY = finalCmScreenY + cmDockOffsetY; // Screen Y positive is down
+
+                            ctx.strokeStyle = '#0ff';
+                            ctx.lineWidth = 2;
+                            ctx.setLineDash([5, 5]);
+                            ctx.beginPath();
+                            ctx.moveTo(lmTopX, lmTopY);
+                            ctx.lineTo(cmTopX, cmTopY);
+                            ctx.stroke();
+                            ctx.setLineDash([]);
+                        }
+                    }
+                }
+
+                // Always show distance indicator at top (docking port to docking port)
+                ctx.fillStyle = '#0ff';
+                ctx.font = '14px monospace';
+                ctx.textAlign = 'center';
+                ctx.fillText('CMD: ' + dockDistance.toFixed(0) + 'm', canvas.width / 2, 60);
+
+                // Off-screen direction indicator when CM is not visible
+                if (!cmOnScreen) {
+                    // Calculate direction to CM from center of screen
+                    const centerX = canvas.width / 2;
+                    const centerY = canvas.height / 2;
+
+                    // Direction from lander to CM
+                    const angleToCmd = Math.atan2(-distY, distX);
+
+                    // Calculate where this direction intersects screen edge
+                    const margin = 40;
+                    let edgeX, edgeY;
+
+                    // Use the CM's screen position to determine which edge
+                    const dx = cmScreenX - centerX;
+                    const dy = cmScreenY - centerY;
+
+                    // Normalize direction
+                    const mag = Math.sqrt(dx * dx + dy * dy);
+                    const ndx = dx / mag;
+                    const ndy = dy / mag;
+
+                    // Calculate intersection with each edge
+                    const maxDist = 2000; // Large number
+                    let minDist = maxDist;
+
+                    // Right edge
+                    if (ndx > 0) {
+                        const t = (canvas.width - margin - centerX) / ndx;
+                        const y = centerY + ndy * t;
+                        if (y >= margin && y <= canvas.height - margin && t < minDist) {
+                            minDist = t;
+                            edgeX = canvas.width - margin;
+                            edgeY = y;
+                        }
+                    }
+
+                    // Left edge
+                    if (ndx < 0) {
+                        const t = (margin - centerX) / ndx;
+                        const y = centerY + ndy * t;
+                        if (y >= margin && y <= canvas.height - margin && t < minDist) {
+                            minDist = t;
+                            edgeX = margin;
+                            edgeY = y;
+                        }
+                    }
+
+                    // Bottom edge
+                    if (ndy > 0) {
+                        const t = (canvas.height - margin - centerY) / ndy;
+                        const x = centerX + ndx * t;
+                        if (x >= margin && x <= canvas.width - margin && t < minDist) {
+                            minDist = t;
+                            edgeX = x;
+                            edgeY = canvas.height - margin;
+                        }
+                    }
+
+                    // Top edge
+                    if (ndy < 0) {
+                        const t = (margin - centerY) / ndy;
+                        const x = centerX + ndx * t;
+                        if (x >= margin && x <= canvas.width - margin && t < minDist) {
+                            minDist = t;
+                            edgeX = x;
+                            edgeY = margin;
+                        }
+                    }
+
+                    // Draw arrow at edge
+                    if (minDist < maxDist) {
+                        ctx.save();
+                        ctx.translate(edgeX, edgeY);
+                        ctx.rotate(angleToCmd);
+
+                        ctx.fillStyle = '#0ff';
+                        ctx.strokeStyle = '#0ff';
+                        ctx.lineWidth = 3;
+
+                        // Arrow pointing toward CM
+                        ctx.beginPath();
+                        ctx.moveTo(15, 0);
+                        ctx.lineTo(-5, -8);
+                        ctx.lineTo(-5, 8);
+                        ctx.closePath();
+                        ctx.fill();
+
+                        // Distance and speed text next to arrow (docking port to docking port)
+                        ctx.rotate(-angleToCmd);
+                        ctx.fillStyle = '#0ff';
+                        ctx.font = 'bold 12px monospace';
+                        ctx.textAlign = 'center';
+                        ctx.fillText(dockDistance.toFixed(0) + 'm', 0, -15);
+
+                        // Relative speed with color coding
+                        let speedColor = '#0f0';
+                        if (relSpeed > 2) speedColor = '#f00';
+                        else if (relSpeed > 0.5) speedColor = '#ff0';
+                        ctx.fillStyle = speedColor;
+                        ctx.fillText(relSpeed.toFixed(1) + ' m/s', 0, -28);
+
+                        ctx.restore();
+                    }
+                }
+            }
+
+            // Draw altitude scale on right side (like a y-axis)
+            const scaleX = canvas.width - 80;
+            const scaleTop = 50;
+            const scaleBottom = canvas.height - 50;
+            const scaleHeight = scaleBottom - scaleTop;
+
+            // Draw scale background
+            ctx.fillStyle = 'rgba(0, 20, 0, 0.5)';
+            ctx.fillRect(scaleX - 5, scaleTop, 80, scaleHeight);
+
+            // Draw scale line
+            ctx.strokeStyle = '#0f0';
+            ctx.lineWidth = 2;
+            ctx.beginPath();
+            ctx.moveTo(scaleX, scaleTop);
+            ctx.lineTo(scaleX, scaleBottom);
+            ctx.stroke();
+
+            // Calculate danger zone (stopping distance)
+            // When descending (vy < 0), calculate how much altitude needed to stop
+            const netDeceleration = MAX_THRUST - MOON_GRAVITY; // Max deceleration with full thrust
+            const descendSpeed = Math.abs(game.vy); // Speed when descending
+            const stoppingDistance = game.vy < 0 ? (descendSpeed * descendSpeed) / (2 * netDeceleration) : 0;
+            const dangerAltitude = stoppingDistance * 1.5; // Add 50% safety margin
+
+            // Draw altitude markers
+            ctx.font = '14px monospace';
+            ctx.textAlign = 'left';
+            ctx.fillStyle = '#0f0';
+
+            // NEW STABLE ALTITUDE SCALE LOGIC:
+            // - Lander always near TOP of scale
+            // - Danger zone always at BOTTOM (when it exists and off-screen)
+            // - Scale doesn't jump around
+
+            const topMargin = 300; // Keep lander 300m from top of scale
+            let maxAlt = game.y + topMargin;
+            let minAlt, tickInterval;
+
+            if (dangerAltitude > 0 && game.vy < 0) {
+                // Descending with danger zone: show from lander down to danger zone
+                const bottomMargin = 200;
+                minAlt = Math.max(0, dangerAltitude - bottomMargin);
+
+                // Ensure ground (0) is visible when close
+                if (game.y < 1000) {
+                    minAlt = 0;
+                }
+            } else {
+                // No danger or not descending: show a reasonable range below
+                if (game.y > 3000) {
+                    minAlt = Math.max(0, game.y - 3000);
+                } else if (game.y > 1000) {
+                    minAlt = Math.max(0, game.y - 1500);
+                } else {
+                    minAlt = 0; // Close to ground, always show ground
+                }
+            }
+
+            // Determine tick interval based on scale range
+            const altRange = maxAlt - minAlt;
+            if (altRange > 5000) {
+                tickInterval = 500;
+            } else if (altRange > 2000) {
+                tickInterval = 200;
+            } else if (altRange > 800) {
+                tickInterval = 100;
+            } else if (altRange > 300) {
+                tickInterval = 50;
+            } else {
+                tickInterval = 20;
+            }
+
+            // Draw danger zone on scale
+            if (dangerAltitude > 0) {
+                if (dangerAltitude >= minAlt && dangerAltitude <= maxAlt) {
+                    // Danger zone is visible on scale
+                    const dangerFraction = (dangerAltitude - minAlt) / (maxAlt - minAlt);
+                    const dangerYPos = scaleBottom - dangerFraction * scaleHeight;
+
+                    // Draw red zone below danger altitude
+                    ctx.fillStyle = 'rgba(255, 0, 0, 0.2)';
+                    ctx.fillRect(scaleX - 5, dangerYPos, 80, scaleBottom - dangerYPos);
+
+                    // Draw danger line
+                    ctx.strokeStyle = '#f00';
+                    ctx.lineWidth = 2;
+                    ctx.setLineDash([5, 5]);
+                    ctx.beginPath();
+                    ctx.moveTo(scaleX - 20, dangerYPos);
+                    ctx.lineTo(scaleX + 60, dangerYPos);
+                    ctx.stroke();
+                    ctx.setLineDash([]);
+
+                    // Draw warning label
+                    ctx.fillStyle = '#f00';
+                    ctx.font = 'bold 12px monospace';
+                    ctx.textAlign = 'center';
+                    ctx.fillText('DANGER', scaleX + 30, dangerYPos - 5);
+                    ctx.fillText(dangerAltitude.toFixed(0) + 'm', scaleX + 30, dangerYPos + 10);
+                } else if (dangerAltitude > maxAlt) {
+                    // Danger zone is above visible range (safe for now)
+                    ctx.fillStyle = '#0f0';
+                    ctx.font = 'bold 12px monospace';
+                    ctx.textAlign = 'center';
+                    ctx.fillText('↑ SAFE ↑', scaleX + 30, scaleTop + 15);
+                } else {
+                    // Danger zone is below visible range
+                    // Only show CRITICAL warning if danger zone is close (within 1000m of visible range)
+                    const distanceToVisible = minAlt - dangerAltitude;
+                    if (distanceToVisible < 1000) {
+                        ctx.fillStyle = '#f00';
+                        ctx.font = 'bold 14px monospace';
+                        ctx.textAlign = 'center';
+                        ctx.fillText('↓ CRITICAL ↓', scaleX + 30, scaleBottom - 10);
+                        ctx.fillText('TOO FAST!', scaleX + 30, scaleBottom + 10);
+                    }
+                }
+            }
+
+            // Draw markers at dynamic intervals
+            const majorTickInterval = tickInterval * 5;
+            for (let alt = Math.floor(minAlt / tickInterval) * tickInterval; alt <= maxAlt; alt += tickInterval) {
+                // Position on scale (inverted because higher altitude = higher on screen)
+                const fraction = (alt - minAlt) / (maxAlt - minAlt);
+                const yPos = scaleBottom - fraction * scaleHeight;
+
+                if (yPos >= scaleTop && yPos <= scaleBottom) {
+                    // Draw tick mark
+                    const isMajor = (alt % majorTickInterval === 0);
+                    const tickLength = isMajor ? 15 : 8;
+                    ctx.strokeStyle = '#0f0';
+                    ctx.lineWidth = isMajor ? 2 : 1;
+                    ctx.beginPath();
+                    ctx.moveTo(scaleX, yPos);
+                    ctx.lineTo(scaleX - tickLength, yPos);
+                    ctx.stroke();
+
+                    // Draw label for major ticks
+                    if (isMajor) {
+                        ctx.fillStyle = '#0f0';
+                        ctx.font = '12px monospace';
+                        ctx.fillText(alt + 'm', scaleX + 5, yPos + 4);
+                    }
+                }
+            }
+
+            // Draw current altitude indicator (horizontal line and pointer)
+            const currentYPos = scaleBottom - ((game.y - minAlt) / (maxAlt - minAlt)) * scaleHeight;
+            ctx.strokeStyle = '#ff0';
+            ctx.lineWidth = 3;
+            ctx.beginPath();
+            ctx.moveTo(scaleX - 20, currentYPos);
+            ctx.lineTo(scaleX + 5, currentYPos);
+            ctx.stroke();
+
+            // Draw current altitude value box
+            ctx.fillStyle = '#ff0';
+            ctx.font = 'bold 16px monospace';
+            ctx.textAlign = 'right';
+            ctx.fillText(Math.max(0, game.y).toFixed(0), scaleX - 25, currentYPos + 5);
+
+            // Draw HUD info on left side
+            ctx.fillStyle = '#0f0';
+            ctx.font = 'bold 20px monospace';
+            ctx.textAlign = 'left';
+            ctx.fillText('LUNAR MODULE', 20, 30);
+
+            ctx.font = '16px monospace';
+            ctx.fillText('V↓: ' + game.vy.toFixed(1) + ' m/s', 20, 60);
+            ctx.fillText('V→: ' + game.vx.toFixed(1) + ' m/s', 20, 85);
+            ctx.fillText('Thrust: ' + game.thrustPercent.toFixed(0) + '%', 20, 110);
+
+            // Show thrust acceleration and G-forces when thrusters are on
+            if (game.thrustPercent > 0) {
+                const thrustAccel = (game.thrustPercent / 100) * MAX_THRUST;
+                const gForce = thrustAccel / 9.81; // G-force (Earth gravity reference)
+
+                ctx.fillStyle = '#ff0';
+                ctx.fillText('Accel: ' + thrustAccel.toFixed(1) + ' m/s²', 20, 135);
+
+                // Color code G-force: green = comfortable, yellow = moderate, red = high
+                if (gForce < 2) {
+                    ctx.fillStyle = '#0f0';
+                } else if (gForce < 4) {
+                    ctx.fillStyle = '#ff0';
+                } else {
+                    ctx.fillStyle = '#f00';
+                }
+                ctx.fillText('G-Force: ' + gForce.toFixed(2) + ' G', 20, 157);
+            }
+
+            // Show fine control indicator when Shift is held
+            if (keys['Shift']) {
+                ctx.fillStyle = '#0ff';
+                ctx.font = 'bold 16px monospace';
+                const yPos = game.thrustPercent > 0 ? 182 : 160;
+                ctx.fillText('FINE CONTROL', 20, yPos);
+            }
+
+            // Show RCS status indicator
+            if (game.rcsEnabled) {
+                ctx.fillStyle = '#ff0';
+                ctx.font = 'bold 16px monospace';
+                const yPos = game.thrustPercent > 0 ? (keys['Shift'] ? 207 : 182) : (keys['Shift'] ? 185 : 160);
+                ctx.fillText('RCS ACTIVE', 20, yPos);
+            }
+
+            // Calculate and display apoapsis (highest point in trajectory)
+            if (!game.landed && !game.crashed && game.y > 100) {
+                // Calculate effective gravity (considering centrifugal force)
+                const distanceFromCenter = MOON_RADIUS + game.y;
+                const centrifugalAccel = (game.vx * game.vx) / distanceFromCenter;
+                const effectiveGravity = MOON_GRAVITY - centrifugalAccel;
+
+                // Only calculate if moving upward or in orbit
+                if (game.vy > 0 || effectiveGravity < 0.5) {
+                    // Apoapsis altitude (using energy conservation)
+                    const apoapsisAltitude = game.y + (game.vy * game.vy) / (2 * Math.max(0.1, effectiveGravity));
+
+                    // Time to apoapsis (simple linear approximation)
+                    const timeToApoapsis = game.vy > 0 ? game.vy / Math.max(0.1, effectiveGravity) : 0;
+
+                    // Display apoapsis info on left side below other HUD elements
+                    ctx.fillStyle = '#0ff';
+                    ctx.font = '14px monospace';
+                    ctx.textAlign = 'left';
+
+                    // Position below RCS/Fine Control indicators
+                    let apoYPos = 190;
+                    if (game.rcsEnabled) apoYPos += 25;
+                    if (keys['Shift']) apoYPos += 25;
+                    if (game.thrustPercent > 0) apoYPos += 25;
+
+                    ctx.fillText('Apoapsis: ' + apoapsisAltitude.toFixed(0) + ' m', 20, apoYPos);
+
+                    if (timeToApoapsis > 0 && timeToApoapsis < 1000) {
+                        ctx.fillText('Time to Apo: ' + timeToApoapsis.toFixed(0) + ' s', 20, apoYPos + 20);
+                    }
+                }
+            }
+
+            // Mission objective display (always visible when not showing intro)
+            if (!game.showingIntro) {
+                ctx.fillStyle = '#0f0';
+                ctx.font = 'bold 14px monospace';
+                ctx.textAlign = 'center';
+                let objectiveText = '';
+                switch(game.missionPhase) {
+                    case 'landing':
+                        objectiveText = 'OBJECTIVE: Land safely (V < 5 m/s, upright)';
+                        break;
+                    case 'landed':
+                        objectiveText = 'OBJECTIVE: Return to orbit for docking';
+                        break;
+                    case 'return':
+                        objectiveText = 'OBJECTIVE: Stable orbit (10-10.5km, 1666 m/s)';
+                        break;
+                    case 'stabilizing':
+                        objectiveText = 'STABILIZING ORBIT: ' + Math.ceil(game.orbitStabilization.countdown) + 's';
+                        ctx.fillStyle = '#ff0';
+                        break;
+                    case 'docking':
+                        objectiveText = 'OBJECTIVE: Dock with Command Module';
+                        break;
+                    case 'complete':
+                        objectiveText = 'MISSION COMPLETE!';
+                        break;
+                }
+                ctx.fillText(objectiveText, canvas.width / 2, 30);
+            }
+
+            // Draw intro overlay
+            if (game.showingIntro) {
+                ctx.fillStyle = 'rgba(0, 0, 0, 0.85)';
+                ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+                ctx.fillStyle = '#0f0';
+                ctx.font = 'bold 32px monospace';
+                ctx.textAlign = 'center';
+                ctx.fillText('LUNAR MODULE LANDING', canvas.width / 2, 150);
+
+                ctx.font = '18px monospace';
+                ctx.fillStyle = '#fff';
+                ctx.fillText('MISSION OBJECTIVE:', canvas.width / 2, 220);
+
+                ctx.font = '16px monospace';
+                ctx.fillText('Land the Lunar Module safely on the lunar surface', canvas.width / 2, 260);
+                ctx.fillText('Both vertical and horizontal speed must be < 5 m/s', canvas.width / 2, 290);
+                ctx.fillText('and the module must be upright.', canvas.width / 2, 320);
+
+                ctx.fillStyle = '#ff0';
+                ctx.font = '14px monospace';
+                ctx.fillText('Starting altitude: 10,000 meters', canvas.width / 2, 370);
+                ctx.fillText('Orbital velocity: 1,663 m/s', canvas.width / 2, 395);
+
+                ctx.fillStyle = '#0ff';
+                ctx.font = 'bold 16px monospace';
+                ctx.fillText('Press any key to begin', canvas.width / 2, 480);
+
+                ctx.fillStyle = '#888';
+                ctx.font = '12px monospace';
+                ctx.fillText('Good luck, astronaut.', canvas.width / 2, 530);
+            }
+
+            // Update UI
+        }
+
+        // Game loop
+        function gameLoop() {
+            if (!game.showingIntro) {
+                handleInput();
+                updatePhysics();
+            }
+            render();
+            requestAnimationFrame(gameLoop);
+        }
+
+        // Start game
+        gameLoop();
+    </script>
+</body>
+</html>

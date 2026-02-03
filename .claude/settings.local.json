@@ -1,0 +1,9 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(start \"\" \"C:\\Users\\jeastaugh\\source\\repos\\Experiments\\MoonLander\\moon-lander.html\")"
+    ],
+    "deny": [],
+    "ask": []
+  }
+}
